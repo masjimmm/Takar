@@ -1,0 +1,465 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Reusable Hardened Primitives
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // Bootstrapped Admin (zero DB lookups — safe for allow list per Pillar 8)
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'jimmyjuan0305@gmail.com';
+    }
+
+    // Full Admin check (for single-doc get/create/update/delete — NEVER inside allow list)
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 160 && val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isValidIsoTimestamp(val) {
+      return val is string && val.size() >= 20 && val.size() <= 30 && val.matches('^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$');
+    }
+
+    function userProfileExists(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    // =========================================================================
+    // Validation Blueprints (Synchronized verbatim with firebase-blueprint.json)
+    // =========================================================================
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'email',
+          'role',
+          'targetCalories',
+          'mealReminderEnabled',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'role',
+          'targetCalories',
+          'mealReminderEnabled',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        (data.uid == request.auth.uid || isBootstrappedAdmin()) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        isValidEmail(data.email) &&
+        data.role is string && data.role.size() <= 16 && data.role in ['user', 'admin'] &&
+        data.targetCalories is number && data.targetCalories >= 1200 && data.targetCalories <= 3500 &&
+        data.mealReminderEnabled is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        isValidEmail(data.email) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMealLog(data) {
+      return data.keys().hasAll([
+          'userId',
+          'userName',
+          'userEmail',
+          'dateKey',
+          'mealTime',
+          'foodId',
+          'name',
+          'category',
+          'portion',
+          'multiplier',
+          'calories',
+          'protein',
+          'carbs',
+          'fat',
+          'loggedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'userName',
+          'userEmail',
+          'dateKey',
+          'mealTime',
+          'foodId',
+          'name',
+          'category',
+          'portion',
+          'multiplier',
+          'calories',
+          'protein',
+          'carbs',
+          'fat',
+          'loggedAt',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.userId) &&
+        (data.userId == request.auth.uid || isBootstrappedAdmin()) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+        isValidEmail(data.userEmail) &&
+        isValidDateKey(data.dateKey) &&
+        data.mealTime is string && data.mealTime.size() <= 16 && data.mealTime in ['sarapan', 'siang', 'malam', 'camilan'] &&
+        data.foodId is string && data.foodId.size() >= 1 && data.foodId.size() <= 100 && data.foodId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.category is string && data.category.size() <= 16 && data.category in ['karbo', 'lauk', 'sayur', 'minuman'] &&
+        data.portion is string && data.portion.size() >= 1 && data.portion.size() <= 80 &&
+        data.multiplier is number && (data.multiplier == 0.5 || data.multiplier == 1 || data.multiplier == 1.5 || data.multiplier == 2) &&
+        data.calories is number && data.calories >= 0 && data.calories <= 10000 &&
+        data.protein is number && data.protein >= 0 && data.protein <= 500 &&
+        data.carbs is number && data.carbs >= 0 && data.carbs <= 1000 &&
+        data.fat is number && data.fat >= 0 && data.fat <= 500 &&
+        isValidIsoTimestamp(data.loggedAt) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWeightLog(data) {
+      return data.keys().hasAll([
+          'userId',
+          'userName',
+          'dateKey',
+          'weightKg',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'userName',
+          'dateKey',
+          'weightKg',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.userId) &&
+        (data.userId == request.auth.uid || isBootstrappedAdmin()) &&
+        data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 100 &&
+        isValidDateKey(data.dateKey) &&
+        data.weightKg is number && data.weightKg >= 20 && data.weightKg <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidHydrationLog(data) {
+      return data.keys().hasAll([
+          'userId',
+          'dateKey',
+          'glasses',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'dateKey',
+          'glasses',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.userId) &&
+        (data.userId == request.auth.uid || isBootstrappedAdmin()) &&
+        isValidDateKey(data.dateKey) &&
+        data.glasses is int && data.glasses >= 0 && data.glasses <= 24 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // 1. /users/{userId} — PII-isolated user profile & preferences
+    match /users/{userId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(userId) &&
+        (isOwner(userId) || isAdmin());
+
+      allow list: if isVerifiedUser() &&
+        (existing().uid == request.auth.uid || isBootstrappedAdmin());
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        userId == request.auth.uid &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        (incoming().role == 'user' || isBootstrappedAdmin()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'targetCalories',
+              'mealReminderEnabled',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'targetCalories',
+              'mealReminderEnabled',
+              'role',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isAdmin();
+    }
+
+    // 2. /admins/{adminId} — Trusted RBAC admin allowlist
+    match /admins/{adminId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(adminId) &&
+        (isOwner(adminId) || isBootstrappedAdmin());
+
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isBootstrappedAdmin() &&
+        isValidId(adminId) &&
+        isValidAdminRecord(incoming()) &&
+        incoming().uid == adminId &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isBootstrappedAdmin() && isValidId(adminId);
+    }
+
+    // 3. /meal_logs/{logId} — Unified multi-user calorie & macro entries
+    match /meal_logs/{logId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(logId) &&
+        (existing().userId == request.auth.uid || isAdmin());
+
+      allow list: if isVerifiedUser() &&
+        (existing().userId == request.auth.uid || isBootstrappedAdmin());
+
+      allow create: if isVerifiedUser() &&
+        isValidId(logId) &&
+        isValidMealLog(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().userEmail == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        userProfileExists(request.auth.uid);
+
+      allow update: if isVerifiedUser() &&
+        isValidId(logId) &&
+        isValidMealLog(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().userEmail == existing().userEmail &&
+        incoming().foodId == existing().foodId &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().loggedAt == existing().loggedAt &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'multiplier',
+              'calories',
+              'protein',
+              'carbs',
+              'fat',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'mealTime',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'mealTime',
+              'multiplier',
+              'calories',
+              'protein',
+              'carbs',
+              'fat',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(logId) &&
+        (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // 4. /weight_logs/{weightId} — Periodic body weight records
+    match /weight_logs/{weightId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(weightId) &&
+        (
+          (resource == null && weightId.matches('^' + request.auth.uid + '_\\d{4}-\\d{2}-\\d{2}$')) ||
+          (resource != null && existing().userId == request.auth.uid) ||
+          isAdmin()
+        );
+
+      allow list: if isVerifiedUser() &&
+        (existing().userId == request.auth.uid || isBootstrappedAdmin());
+
+      allow create: if isVerifiedUser() &&
+        isValidId(weightId) &&
+        isValidWeightLog(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        userProfileExists(request.auth.uid);
+
+      allow update: if isVerifiedUser() &&
+        isValidId(weightId) &&
+        isValidWeightLog(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'weightKg',
+              'userName',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'weightKg',
+              'userName',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(weightId) &&
+        (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // 5. /hydration_logs/{hydrationId} — Daily water intake records
+    match /hydration_logs/{hydrationId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(hydrationId) &&
+        (
+          (resource == null && hydrationId.matches('^' + request.auth.uid + '_\\d{4}-\\d{2}-\\d{2}$')) ||
+          (resource != null && existing().userId == request.auth.uid) ||
+          isAdmin()
+        );
+
+      allow list: if isVerifiedUser() &&
+        (existing().userId == request.auth.uid || isBootstrappedAdmin());
+
+      allow create: if isVerifiedUser() &&
+        isValidId(hydrationId) &&
+        isValidHydrationLog(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        userProfileExists(request.auth.uid);
+
+      allow update: if isVerifiedUser() &&
+        isValidId(hydrationId) &&
+        isValidHydrationLog(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'glasses',
+              'updatedAt'
+            ])
+          ) ||
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'glasses',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(hydrationId) &&
+        (existing().userId == request.auth.uid || isAdmin());
+    }
+  }
+}

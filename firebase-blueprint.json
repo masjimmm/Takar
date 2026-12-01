@@ -1,0 +1,328 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered Takar user profile, daily calorie target, meal reminder preference, and access role.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown in dashboard and unified admin view",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email (PII)",
+          "minLength": 3,
+          "maxLength": 160,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "role": {
+          "type": "string",
+          "description": "Access role of the account",
+          "enum": ["user", "admin"]
+        },
+        "targetCalories": {
+          "type": "number",
+          "description": "Daily calorie goal in kcal (1200-3500)"
+        },
+        "mealReminderEnabled": {
+          "type": "boolean",
+          "description": "Whether smart meal time reminders (07:00, 12:00, 19:00) are enabled"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when user profile was first created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last profile update"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "role",
+        "targetCalories",
+        "mealReminderEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted admin role assignment record keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email of the admin",
+          "minLength": 3,
+          "maxLength": 160,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin record was created"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "MealLog": {
+      "title": "MealLog",
+      "description": "Individual calorie and macronutrient meal entry logged by a user, synced in real time to the unified admin dataset.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "description": "Owner display name at the time of logging",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "userEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Owner verified Google email",
+          "minLength": 3,
+          "maxLength": 160,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Calendar date in YYYY-MM-DD format",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "mealTime": {
+          "type": "string",
+          "description": "Meal session category",
+          "enum": ["sarapan", "siang", "malam", "camilan"]
+        },
+        "foodId": {
+          "type": "string",
+          "description": "Identifier of the food item from catalog or custom entry",
+          "minLength": 1,
+          "maxLength": 100,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the food item",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "description": "Indonesian food group category",
+          "enum": ["karbo", "lauk", "sayur", "minuman"]
+        },
+        "portion": {
+          "type": "string",
+          "description": "Base portion description (e.g. 1 porsi, 1 potong)",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "multiplier": {
+          "type": "number",
+          "description": "Portion multiplier (0.5, 1, 1.5, or 2)",
+          "enum": [0.5, 1, 1.5, 2]
+        },
+        "calories": {
+          "type": "number",
+          "description": "Total calories in kcal for this entry (0-10000)"
+        },
+        "protein": {
+          "type": "number",
+          "description": "Total protein in grams (0-500)"
+        },
+        "carbs": {
+          "type": "number",
+          "description": "Total carbohydrates in grams (0-1000)"
+        },
+        "fat": {
+          "type": "number",
+          "description": "Total fat in grams (0-500)"
+        },
+        "loggedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO 8601 UTC timestamp string of when the meal was logged",
+          "minLength": 20,
+          "maxLength": 30,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when entry was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when entry was last updated"
+        }
+      },
+      "required": [
+        "userId",
+        "userName",
+        "userEmail",
+        "dateKey",
+        "mealTime",
+        "foodId",
+        "name",
+        "category",
+        "portion",
+        "multiplier",
+        "calories",
+        "protein",
+        "carbs",
+        "fat",
+        "loggedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WeightLog": {
+      "title": "WeightLog",
+      "description": "Periodic body weight measurement recorded by a user for 30-day trend tracking.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "description": "Owner display name",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Calendar date in YYYY-MM-DD format",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "weightKg": {
+          "type": "number",
+          "description": "Recorded body weight in kilograms (20-300)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when weight record was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when weight record was updated"
+        }
+      },
+      "required": [
+        "userId",
+        "userName",
+        "dateKey",
+        "weightKg",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HydrationLog": {
+      "title": "HydrationLog",
+      "description": "Daily water glass intake count recorded per user per calendar day.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dateKey": {
+          "type": "string",
+          "description": "Calendar date in YYYY-MM-DD format",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "glasses": {
+          "type": "number",
+          "description": "Number of 250ml water glasses consumed (0-24)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when hydration record was created"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when hydration record was updated"
+        }
+      },
+      "required": [
+        "userId",
+        "dateKey",
+        "glasses",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user profile and preference documents keyed by Firebase Auth UID. Readable by owner or admin."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted admin allowlist records keyed by Firebase Auth UID. Managed strictly by bootstrapped admin."
+    },
+    "/meal_logs/{logId}": {
+      "schema": { "$ref": "#/entities/MealLog" },
+      "description": "Unified calorie and macro journal entries across all users. Owners access their own documents; admin reads all in real time."
+    },
+    "/weight_logs/{weightId}": {
+      "schema": { "$ref": "#/entities/WeightLog" },
+      "description": "Daily weight measurements keyed by {uid}_{dateKey}. Owners manage their own entries; admin can read all."
+    },
+    "/hydration_logs/{hydrationId}": {
+      "schema": { "$ref": "#/entities/HydrationLog" },
+      "description": "Daily water glass logs keyed by {uid}_{dateKey}. Owners manage their own entries; admin can read all."
+    }
+  }
+}

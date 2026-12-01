@@ -1,0 +1,6 @@
+{
+  "name": "Takar — Pelacak Kalori Harian",
+  "description": "Aplikasi pelacak kalori harian mobile-first dengan database makanan Indonesia lengkap, input 1-tap Rakit Piringmu, dan estetika iOS Glassmorphism.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
