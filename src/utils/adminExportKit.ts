@@ -287,18 +287,19 @@ export function generateTakarCodeGs(): string {
   return `/**
  * =========================================================================
  * TAKAR — PELACAK KALORI HARIAN (Google Apps Script Backend - Code.gs)
+ * REAL-TIME MULTI-DEVICE SYNC UNTUK SEMUA PENGGUNA & PERANGKAT
  * =========================================================================
- * CARA PASANG:
- * 1. Unduh file "Database_Takar_Kalori.xlsx" dari Tab 1, upload ke Google Drive,
- *    lalu buka dengan Google Sheets (File > Simpan sebagai Google Spreadsheet).
- * 2. Di Google Sheets, buka menu: Ekstensi > Apps Script.
- * 3. Hapus kode bawaan lalu tempel seluruh kode ini ke file "Code.gs".
- * 4. Buat file HTML baru bernama "Index" (Index.html), lalu tempel kode dari Tab 3.
- * 5. Klik Terapkan (Deploy) > Deployment baru > Aplikasi web:
+ * CARA PASANG (WAJIB IKUTI AGAR SEMUA DEVICE & USER BISA SINKRON REAL-TIME):
+ * 1. Buka Google Sheets database Anda (atau upload file .xlsx dari Tab 1 lalu
+ *    File > Simpan sebagai Google Spreadsheet).
+ * 2. Klik menu: Ekstensi > Apps Script.
+ * 3. Hapus kode bawaan, tempel seluruh kode ini ke file "Code.gs".
+ * 4. Buat file HTML baru bernama "Index" (Index.html), tempel seluruh kode dari Tab 3.
+ * 5. Klik Terapkan (Deploy) > Deployment baru > pilih jenis "Aplikasi web":
  *    - Jalankan sebagai: Saya (${ADMIN_EMAIL})
- *    - Yang memiliki akses: Siapa saja yang memiliki Akun Google (disarankan agar otomatis masuk akun Google).
- * 6. Salin URL Web App hasil deploy dan tempel ke kolom "URL Apps Script Web App"
- *    pada modal Admin & Database di aplikasi Takar agar auto-sync aktif real-time.
+ *    - Yang memiliki akses: Siapa saja  <-- WAJIB "Siapa saja" agar semua HP/Laptop & akun bisa sinkron real-time!
+ * 6. Klik Terapkan, izinkan akses Spreadsheet, lalu bagikan tautan Web App (/exec) ke semua perangkat.
+ *    (Opsional: tempel juga URL /exec ke modal Admin & Database untuk sinkron dari aplikasi web.)
  */
 
 var SUPER_ADMIN_EMAIL = '${ADMIN_EMAIL}';
@@ -324,21 +325,77 @@ function doGet() {
 }
 
 /**
+ * Mengambil Spreadsheet pusat (mendukung script terikat Sheet maupun standalone).
+ * Karena Web App berjalan "Sebagai Saya", semua pengguna dari semua perangkat
+ * otomatis membaca & menulis ke satu Spreadsheet terpadu ini.
+ */
+function getDatabaseSpreadsheet_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (ss) return ss;
+  var props = PropertiesService.getScriptProperties();
+  var savedId = props.getProperty('TAKAR_SPREADSHEET_ID');
+  if (savedId) {
+    try {
+      return SpreadsheetApp.openById(savedId);
+    } catch (e) {}
+  }
+  ss = SpreadsheetApp.create('Database Takar Kalori Harian');
+  props.setProperty('TAKAR_SPREADSHEET_ID', ss.getId());
+  return ss;
+}
+
+function normalizeEmail_(raw) {
+  return String(raw || '').trim().toLowerCase();
+}
+
+function getRevKey_(email) {
+  return 'takar_rev_' + normalizeEmail_(email);
+}
+
+function getUserRev_(email) {
+  var norm = normalizeEmail_(email);
+  if (!norm) return '';
+  var key = getRevKey_(norm);
+  try {
+    var cached = CacheService.getScriptCache().get(key);
+    if (cached) return cached;
+  } catch (e) {}
+  try {
+    var propVal = PropertiesService.getScriptProperties().getProperty(key);
+    if (propVal) {
+      try { CacheService.getScriptCache().put(key, propVal, 21600); } catch (ce) {}
+      return propVal;
+    }
+  } catch (pe) {}
+  return 'v0';
+}
+
+function bumpUserRev_(email) {
+  var norm = normalizeEmail_(email);
+  if (!norm) return '';
+  var key = getRevKey_(norm);
+  var rev = String(Date.now()) + '-' + Math.floor(Math.random() * 10000);
+  try { CacheService.getScriptCache().put(key, rev, 21600); } catch (e) {}
+  try { PropertiesService.getScriptProperties().setProperty(key, rev); } catch (e) {}
+  return rev;
+}
+
+/**
  * Deteksi otomatis sesi Google saat aplikasi dijalankan sebagai Web App GAS.
  * Juga mencocokkan nama lengkap dari sheet Profil_Target jika sudah pernah tersimpan.
  */
 function getCurrentGoogleUser() {
-  var email = Session.getActiveUser().getEmail() || '';
+  var email = normalizeEmail_(Session.getActiveUser().getEmail());
   if (!email) return null;
   var localName = email.split('@')[0].replace(/[._-]+/g, ' ');
   var formatted = localName.replace(/\\b\\w/g, function(c) { return c.toUpperCase(); });
   try {
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var ss = getDatabaseSpreadsheet_();
     var profSheet = ss.getSheetByName(SHEET_PROFIL);
     if (profSheet && profSheet.getLastRow() > 1) {
       var rows = profSheet.getDataRange().getValues();
       for (var i = 1; i < rows.length; i++) {
-        if (String(rows[i][2] || '').toLowerCase() === email.toLowerCase()) {
+        if (normalizeEmail_(rows[i][2]) === email) {
           var savedName = String(rows[i][1] || '').trim();
           if (savedName) formatted = savedName;
           break;
@@ -351,24 +408,40 @@ function getCurrentGoogleUser() {
     name: formatted,
     firstName: formatted.split(' ')[0],
     photoURL: '',
-    isAdmin: email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
+    isAdmin: email === SUPER_ADMIN_EMAIL.toLowerCase()
   };
 }
 
 /**
- * Memuat data awal pengguna (Log_Kalori, Log_Hidrasi, Profil_Target, Berat_Badan)
- * langsung dari Google Sheets saat membuka Web App GAS.
+ * Endpoint sinkronisasi real-time super cepat untuk SEMUA pengguna & SEMUA perangkat.
+ * Menggunakan CacheService revision token agar polling tiap 5 detik ringan (<100ms)
+ * dan langsung menarik data terbaru begitu perangkat lain menyimpan perubahan.
  */
-function getUserInitialData(userEmail) {
-  var email = String(userEmail || Session.getActiveUser().getEmail() || '').toLowerCase();
+function getUserSyncState(userEmail, lastKnownRev) {
+  var email = normalizeEmail_(userEmail || Session.getActiveUser().getEmail());
+  if (!email) {
+    return {
+      changed: false,
+      rev: '',
+      logs: {},
+      hydration: {},
+      weights: [],
+      targetCalories: 2000,
+      favorites: null,
+      profileExists: false
+    };
+  }
+
+  var currentRev = getUserRev_(email);
+  if (lastKnownRev && String(lastKnownRev) === String(currentRev)) {
+    return { changed: false, rev: currentRev };
+  }
+
   var logs = {};
   var hydration = {};
   var weights = [];
   var targetCalories = 2000;
-
-  if (!email) {
-    return { logs: logs, hydration: hydration, weights: weights, targetCalories: targetCalories };
-  }
+  var profileExists = false;
 
   // 1. Baca Log_Kalori
   var kaloriSheet = getOrCreateSheet_(SHEET_KALORI, [
@@ -379,7 +452,7 @@ function getUserInitialData(userEmail) {
   var kData = kaloriSheet.getDataRange().getValues();
   for (var i = 1; i < kData.length; i++) {
     var row = kData[i];
-    if (String(row[3] || '').toLowerCase() !== email) continue;
+    if (normalizeEmail_(row[3]) !== email) continue;
     var dk = formatDateCell_(row[4]);
     if (!dk) continue;
     var porsiStr = String(row[8] || '1x (1 porsi)');
@@ -408,7 +481,7 @@ function getUserInitialData(userEmail) {
   ]);
   var hData = hidSheet.getDataRange().getValues();
   for (var h = 1; h < hData.length; h++) {
-    if (String(hData[h][2] || '').toLowerCase() !== email) continue;
+    if (normalizeEmail_(hData[h][2]) !== email) continue;
     var hDate = formatDateCell_(hData[h][0]);
     if (hDate) hydration[hDate] = Number(hData[h][3] || 0);
   }
@@ -421,7 +494,8 @@ function getUserInitialData(userEmail) {
   ]);
   var pData = profSheet.getDataRange().getValues();
   for (var p = 1; p < pData.length; p++) {
-    if (String(pData[p][2] || '').toLowerCase() === email) {
+    if (normalizeEmail_(pData[p][2]) === email) {
+      profileExists = true;
       var val = Number(pData[p][4]);
       if (val >= 1200 && val <= 3500) targetCalories = val;
       break;
@@ -434,7 +508,7 @@ function getUserInitialData(userEmail) {
   ]);
   var bData = beratSheet.getDataRange().getValues();
   for (var b = 1; b < bData.length; b++) {
-    if (String(bData[b][2] || '').toLowerCase() !== email) continue;
+    if (normalizeEmail_(bData[b][2]) !== email) continue;
     var bDate = formatDateCell_(bData[b][0]);
     if (bDate) {
       weights.push({ dateKey: bDate, weightKg: Number(bData[b][3] || 0) });
@@ -442,12 +516,33 @@ function getUserInitialData(userEmail) {
   }
   weights.sort(function(a, c) { return a.dateKey.localeCompare(c.dateKey); });
 
+  // 5. Baca Favorit tersimpan per pengguna
+  var favorites = null;
+  try {
+    var favRaw = PropertiesService.getScriptProperties().getProperty('takar_favs_' + email);
+    if (favRaw) {
+      var parsedFavs = JSON.parse(favRaw);
+      if (Array.isArray(parsedFavs)) favorites = parsedFavs;
+    }
+  } catch (fe) {}
+
   return {
+    changed: true,
+    rev: currentRev,
     logs: logs,
     hydration: hydration,
     weights: weights,
-    targetCalories: targetCalories
+    targetCalories: targetCalories,
+    favorites: favorites,
+    profileExists: profileExists
   };
+}
+
+/**
+ * Alias kompatibilitas untuk pembacaan penuh awal.
+ */
+function getUserInitialData(userEmail) {
+  return getUserSyncState(userEmail, '');
 }
 
 function formatDateCell_(val) {
@@ -492,34 +587,78 @@ function doPost(e) {
 }
 
 /**
- * Router sinkronisasi terpadu untuk Log_Kalori, Log_Hidrasi, Profil_Target, dan Berat_Badan.
+ * Router sinkronisasi terpadu dengan LockService agar penulisan bersamaan
+ * dari banyak perangkat (HP/Laptop) tetap aman dan langsung terbaca real-time.
  */
 function handleSyncEvent(payload) {
   if (!payload || !payload.action) return { ok: false, error: 'Payload tidak valid' };
 
-  if (payload.action === 'upsert_meals') {
-    return { ok: true, saved: appendMealRows_(payload.rows || []) };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(12000);
+  try {
+    var userEmail = normalizeEmail_(payload.userEmail || Session.getActiveUser().getEmail());
+    var rev = '';
+
+    if (payload.action === 'upsert_meals') {
+      var rows = payload.rows || [];
+      var saved = appendMealRows_(rows);
+      var touched = {};
+      if (userEmail) touched[userEmail] = true;
+      for (var i = 0; i < rows.length; i++) {
+        var re = normalizeEmail_(rows[i].Email_User);
+        if (re) touched[re] = true;
+      }
+      var keys = Object.keys(touched);
+      for (var k = 0; k < keys.length; k++) rev = bumpUserRev_(keys[k]);
+      return { ok: true, saved: saved, rev: rev };
+    }
+    if (payload.action === 'update_meal') {
+      var upd = updateMealRow_(payload);
+      var targetEmail = upd.email || userEmail;
+      if (targetEmail) rev = bumpUserRev_(targetEmail);
+      return { ok: true, updated: upd.updated, rev: rev };
+    }
+    if (payload.action === 'delete_meal') {
+      var del = deleteMealRows_(payload.entryIds || []);
+      var delEmails = del.emails || {};
+      if (userEmail) delEmails[userEmail] = true;
+      var dKeys = Object.keys(delEmails);
+      for (var d = 0; d < dKeys.length; d++) rev = bumpUserRev_(dKeys[d]);
+      return { ok: true, deleted: del.deleted, rev: rev };
+    }
+    if (payload.action === 'upsert_hydration') {
+      var hOk = upsertHydrationRow_(payload);
+      if (userEmail) rev = bumpUserRev_(userEmail);
+      return { ok: true, saved: hOk, rev: rev };
+    }
+    if (payload.action === 'upsert_profile') {
+      var pOk = upsertProfileRow_(payload);
+      if (userEmail) rev = bumpUserRev_(userEmail);
+      return { ok: true, saved: pOk, rev: rev };
+    }
+    if (payload.action === 'upsert_weight') {
+      var wOk = upsertWeightRow_(payload);
+      if (userEmail) rev = bumpUserRev_(userEmail);
+      return { ok: true, saved: wOk, rev: rev };
+    }
+    if (payload.action === 'upsert_favorites') {
+      if (userEmail && Array.isArray(payload.favorites)) {
+        PropertiesService.getScriptProperties().setProperty(
+          'takar_favs_' + userEmail,
+          JSON.stringify(payload.favorites.slice(0, 60))
+        );
+        rev = bumpUserRev_(userEmail);
+      }
+      return { ok: true, saved: true, rev: rev };
+    }
+    return { ok: false, error: 'Action tidak dikenali: ' + payload.action };
+  } finally {
+    lock.releaseLock();
   }
-  if (payload.action === 'update_meal') {
-    return { ok: true, updated: updateMealRow_(payload) };
-  }
-  if (payload.action === 'delete_meal') {
-    return { ok: true, deleted: deleteMealRows_(payload.entryIds || []) };
-  }
-  if (payload.action === 'upsert_hydration') {
-    return { ok: true, saved: upsertHydrationRow_(payload) };
-  }
-  if (payload.action === 'upsert_profile') {
-    return { ok: true, saved: upsertProfileRow_(payload) };
-  }
-  if (payload.action === 'upsert_weight') {
-    return { ok: true, saved: upsertWeightRow_(payload) };
-  }
-  return { ok: false, error: 'Action tidak dikenali: ' + payload.action };
 }
 
 function getOrCreateSheet_(name, headers) {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getDatabaseSpreadsheet_();
   var sheet = ss.getSheetByName(name);
   if (!sheet) {
     sheet = ss.insertSheet(name);
@@ -538,12 +677,26 @@ function appendMealRows_(rows) {
     'Sesi_Makan', 'Nama_Menu', 'Kategori', 'Porsi',
     'Kalori', 'Protein', 'Karbohidrat', 'Lemak'
   ]);
-  var values = rows.map(function(r) {
-    return [
-      String(r.Entry_ID || Utilities.getUuid()),
+  // Deduplikasi Entry_ID agar retry jaringan tidak membuat baris ganda
+  var existingIds = {};
+  var lastRow = sheet.getLastRow();
+  if (lastRow > 1) {
+    var idCol = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (var idx = 0; idx < idCol.length; idx++) {
+      if (idCol[idx][0]) existingIds[String(idCol[idx][0])] = true;
+    }
+  }
+  var values = [];
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    var eid = String(r.Entry_ID || Utilities.getUuid());
+    if (existingIds[eid]) continue;
+    existingIds[eid] = true;
+    values.push([
+      eid,
       String(r.Timestamp || new Date().toISOString()),
       String(r.Nama_User || 'Pengguna'),
-      String(r.Email_User || ''),
+      normalizeEmail_(r.Email_User),
       String(r.Tanggal || Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyy-MM-dd')),
       String(r.Sesi_Makan || 'Makan Siang'),
       String(r.Nama_Menu || ''),
@@ -553,8 +706,9 @@ function appendMealRows_(rows) {
       Number(r.Protein || 0),
       Number(r.Karbohidrat || 0),
       Number(r.Lemak || 0)
-    ];
-  });
+    ]);
+  }
+  if (values.length === 0) return 0;
   sheet.getRange(sheet.getLastRow() + 1, 1, values.length, 13).setValues(values);
   return values.length;
 }
@@ -570,35 +724,39 @@ function updateMealRow_(payload) {
       if (typeof payload.protein === 'number') sheet.getRange(i + 1, 11).setValue(payload.protein);
       if (typeof payload.carbs === 'number') sheet.getRange(i + 1, 12).setValue(payload.carbs);
       if (typeof payload.fat === 'number') sheet.getRange(i + 1, 13).setValue(payload.fat);
-      return true;
+      return { updated: true, email: normalizeEmail_(data[i][3]) };
     }
   }
-  return false;
+  return { updated: false, email: '' };
 }
 
 function deleteMealRows_(entryIds) {
-  if (!entryIds || entryIds.length === 0) return 0;
+  if (!entryIds || entryIds.length === 0) return { deleted: 0, emails: {} };
   var sheet = getOrCreateSheet_(SHEET_KALORI, []);
   var data = sheet.getDataRange().getValues();
   var idSet = {};
   for (var k = 0; k < entryIds.length; k++) idSet[String(entryIds[k])] = true;
   var deleted = 0;
+  var emails = {};
   for (var i = data.length - 1; i >= 1; i--) {
     if (idSet[String(data[i][0])]) {
+      var em = normalizeEmail_(data[i][3]);
+      if (em) emails[em] = true;
       sheet.deleteRow(i + 1);
       deleted++;
     }
   }
-  return deleted;
+  return { deleted: deleted, emails: emails };
 }
 
 function upsertHydrationRow_(p) {
   var sheet = getOrCreateSheet_(SHEET_HIDRASI, [
     'Tanggal', 'Nama_User', 'Email_User', 'Jumlah_Gelas', 'Total_ml', 'Diperbarui'
   ]);
+  var email = normalizeEmail_(p.userEmail);
   var data = sheet.getDataRange().getValues();
   for (var i = 1; i < data.length; i++) {
-    if (formatDateCell_(data[i][0]) === String(p.dateKey) && String(data[i][2]).toLowerCase() === String(p.userEmail || '').toLowerCase()) {
+    if (formatDateCell_(data[i][0]) === String(p.dateKey) && normalizeEmail_(data[i][2]) === email) {
       sheet.getRange(i + 1, 4).setValue(Number(p.glasses || 0));
       sheet.getRange(i + 1, 5).setValue(Number(p.ml || 0));
       sheet.getRange(i + 1, 6).setValue(String(p.timestamp || new Date().toISOString()));
@@ -608,7 +766,7 @@ function upsertHydrationRow_(p) {
   sheet.appendRow([
     String(p.dateKey),
     String(p.userName || 'Pengguna'),
-    String(p.userEmail || ''),
+    email,
     Number(p.glasses || 0),
     Number(p.ml || 0),
     String(p.timestamp || new Date().toISOString())
@@ -620,10 +778,10 @@ function upsertWeightRow_(p) {
   var sheet = getOrCreateSheet_(SHEET_BERAT, [
     'Tanggal', 'Nama_User', 'UID', 'Berat_Kg', 'Diperbarui'
   ]);
-  var email = String(p.userEmail || '').toLowerCase();
+  var email = normalizeEmail_(p.userEmail);
   var data = sheet.getDataRange().getValues();
   for (var i = 1; i < data.length; i++) {
-    if (formatDateCell_(data[i][0]) === String(p.dateKey) && String(data[i][2]).toLowerCase() === email) {
+    if (formatDateCell_(data[i][0]) === String(p.dateKey) && normalizeEmail_(data[i][2]) === email) {
       sheet.getRange(i + 1, 4).setValue(Number(p.weightKg || 0));
       sheet.getRange(i + 1, 5).setValue(String(p.timestamp || new Date().toISOString()));
       return true;
@@ -645,11 +803,11 @@ function upsertProfileRow_(p) {
     'Target_Karbo_g', 'Target_Protein_g', 'Target_Lemak_g',
     'Pengingat_Makan', 'Total_Catatan', 'Terakhir_Aktif'
   ]);
-  var email = String(p.userEmail || '').toLowerCase();
+  var email = normalizeEmail_(p.userEmail);
   var role = email === SUPER_ADMIN_EMAIL.toLowerCase() ? 'admin' : 'user';
   var data = sheet.getDataRange().getValues();
   for (var i = 1; i < data.length; i++) {
-    if (email && String(data[i][2]).toLowerCase() === email) {
+    if (email && normalizeEmail_(data[i][2]) === email) {
       sheet.getRange(i + 1, 2).setValue(String(p.userName || data[i][1]));
       sheet.getRange(i + 1, 5).setValue(Number(p.targetCalories || 2000));
       sheet.getRange(i + 1, 6).setValue(Number(p.targetCarbs || 250));
@@ -680,11 +838,11 @@ function upsertProfileRow_(p) {
  * Validasi akses SUPER ADMIN ketat sebelum mengembalikan seluruh data terpadu.
  */
 function getAdminUnifiedSnapshot(requestEmail) {
-  var caller = String(requestEmail || Session.getActiveUser().getEmail() || '').toLowerCase();
+  var caller = normalizeEmail_(requestEmail || Session.getActiveUser().getEmail());
   if (caller !== SUPER_ADMIN_EMAIL.toLowerCase()) {
     throw new Error('Akses ditolak: hanya Super Admin (' + SUPER_ADMIN_EMAIL + ') yang diizinkan.');
   }
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getDatabaseSpreadsheet_();
   var kSheet = getOrCreateSheet_(SHEET_KALORI, []);
   var hSheet = getOrCreateSheet_(SHEET_HIDRASI, []);
   var pSheet = getOrCreateSheet_(SHEET_PROFIL, []);
@@ -742,10 +900,12 @@ export function generateTakarIndexHtml(): string {
   );
 
   const tipsJson = JSON.stringify(buildNutritionTips());
-  const authBridgeOrigin =
+  const rawOrigin =
     typeof window !== 'undefined' && window.location && window.location.origin
       ? window.location.origin
       : 'https://ais-pre-nbufxwj526e7ldghdavahj-467146117197.asia-southeast1.run.app';
+  // Always point to the public Shared App URL (ais-pre-*) so non-admin devices can also authenticate
+  const authBridgeOrigin = rawOrigin.replace('://ais-dev-', '://ais-pre-');
 
   return `<!DOCTYPE html>
 <html lang="id">
@@ -926,12 +1086,21 @@ export function generateTakarIndexHtml(): string {
       try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {}
     }
 
+    var DEFAULT_FAVS = ['nasi-putih-1', 'ayam-bakar', 'telur-rebus', 'tempe-goreng', 'sayur-sop', 'air-putih'];
+    var DEFAULT_TDEE = { gender: 'male', age: 26, weightKg: 65, heightCm: 170, activity: 1.55, goal: 'maintain' };
+
+    function uKey(email, suffix) {
+      var id = String(email || 'anon').trim().toLowerCase();
+      return 'takar_gs_v3_' + id + '_' + suffix;
+    }
+
     var initialSavedSession = loadJson('takar_gs_session_v2', null) || loadJson('takar_gs_session', null);
     var signedOutThisTab = false;
     try { signedOutThisTab = sessionStorage.getItem('takar_gs_signed_out') === '1'; } catch (e) {}
     var autoInitialUser = (!signedOutThisTab && SERVER_GOOGLE_USER && SERVER_GOOGLE_USER.email)
       ? SERVER_GOOGLE_USER
       : initialSavedSession;
+    var initEmail = autoInitialUser && autoInitialUser.email ? autoInitialUser.email : '';
 
     var state = {
       user: autoInitialUser,
@@ -942,13 +1111,15 @@ export function generateTakarIndexHtml(): string {
       authError: '',
       tab: 'dashboard',
       selectedDate: todayKey(),
-      target: Number(localStorage.getItem('takar_gs_target_v2') || 2000),
-      logs: loadJson('takar_gs_logs_v2', {}),
-      hydration: loadJson('takar_gs_water_v2', {}),
-      weights: loadJson('takar_gs_weights_v2', []),
-      customFoods: loadJson('takar_gs_custom_foods_v2', []),
-      favorites: loadJson('takar_gs_favs_v2', ['nasi-putih-1', 'ayam-bakar', 'telur-rebus', 'tempe-goreng', 'sayur-sop', 'air-putih']),
-      tdee: loadJson('takar_gs_tdee_v2', { gender: 'male', age: 26, weightKg: 65, heightCm: 170, activity: 1.55, goal: 'maintain' }),
+      target: initEmail ? Number(localStorage.getItem(uKey(initEmail, 'target')) || 2000) : 2000,
+      logs: initEmail ? loadJson(uKey(initEmail, 'logs'), {}) : {},
+      hydration: initEmail ? loadJson(uKey(initEmail, 'water'), {}) : {},
+      weights: initEmail ? loadJson(uKey(initEmail, 'weights'), []) : [],
+      customFoods: initEmail ? loadJson(uKey(initEmail, 'custom_foods'), []) : [],
+      favorites: initEmail ? loadJson(uKey(initEmail, 'favs'), DEFAULT_FAVS.slice()) : DEFAULT_FAVS.slice(),
+      tdee: initEmail ? loadJson(uKey(initEmail, 'tdee'), Object.assign({}, DEFAULT_TDEE)) : Object.assign({}, DEFAULT_TDEE),
+      lastSyncRev: '',
+      syncingNow: false,
       tipIndex: Math.floor(Math.random() * Math.max(1, TIPS.length)),
       favMeal: defaultMealByHour(),
       catMeal: defaultMealByHour(),
@@ -970,6 +1141,22 @@ export function generateTakarIndexHtml(): string {
       weightInput: ''
     };
 
+    var syncQueue = [];
+    var isFlushingQueue = false;
+    var isPullingSync = false;
+    var syncPollTimer = null;
+
+    function loadUserLocalState(email) {
+      state.target = Number(localStorage.getItem(uKey(email, 'target')) || 2000);
+      state.logs = loadJson(uKey(email, 'logs'), {});
+      state.hydration = loadJson(uKey(email, 'water'), {});
+      state.weights = loadJson(uKey(email, 'weights'), []);
+      state.customFoods = loadJson(uKey(email, 'custom_foods'), []);
+      state.favorites = loadJson(uKey(email, 'favs'), DEFAULT_FAVS.slice());
+      state.tdee = loadJson(uKey(email, 'tdee'), Object.assign({}, DEFAULT_TDEE));
+      state.lastSyncRev = '';
+    }
+
     function allFoods() { return state.customFoods.concat(BASE_FOODS); }
     function isSuperAdmin() {
       return Boolean(state.user && state.user.email && state.user.email.toLowerCase() === SUPER_ADMIN.toLowerCase());
@@ -989,39 +1176,126 @@ export function generateTakarIndexHtml(): string {
       state.toastTimer = setTimeout(function() { state.toast = null; render(); }, 3400);
     }
     function persistAll() {
-      saveJson('takar_gs_logs_v2', state.logs);
-      saveJson('takar_gs_water_v2', state.hydration);
-      saveJson('takar_gs_weights_v2', state.weights);
-      saveJson('takar_gs_custom_foods_v2', state.customFoods);
-      saveJson('takar_gs_favs_v2', state.favorites);
-      saveJson('takar_gs_tdee_v2', state.tdee);
-      localStorage.setItem('takar_gs_target_v2', String(state.target));
+      if (!state.user || !state.user.email) return;
+      var em = state.user.email;
+      saveJson(uKey(em, 'logs'), state.logs);
+      saveJson(uKey(em, 'water'), state.hydration);
+      saveJson(uKey(em, 'weights'), state.weights);
+      saveJson(uKey(em, 'custom_foods'), state.customFoods);
+      saveJson(uKey(em, 'favs'), state.favorites);
+      saveJson(uKey(em, 'tdee'), state.tdee);
+      try { localStorage.setItem(uKey(em, 'target'), String(state.target)); } catch (e) {}
     }
-    function sendGas(payload) {
-      if (typeof google !== 'undefined' && google.script && google.script.run) {
-        try { google.script.run.handleSyncEvent(payload); } catch (e) {}
+
+    function safeRenderKeepFocus() {
+      var active = document.activeElement;
+      if (active && active.id && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+        renderPreserveFocus(active.id);
+      } else {
+        render();
       }
     }
-    function hydrateFromGasSheet(email) {
-      if (!email || typeof google === 'undefined' || !google.script || !google.script.run) return;
-      google.script.run.withSuccessHandler(function(data) {
-        if (!data) return;
-        if (data.logs && Object.keys(data.logs).length > 0) {
-          state.logs = data.logs;
-        }
-        if (data.hydration && Object.keys(data.hydration).length > 0) {
-          state.hydration = data.hydration;
-        }
-        if (data.weights && data.weights.length > 0) {
-          state.weights = data.weights;
-        }
-        if (data.targetCalories) {
-          state.target = data.targetCalories;
-        }
-        persistAll();
-        render();
-      }).getUserInitialData(email);
+
+    function flushSyncQueue() {
+      if (isFlushingQueue || syncQueue.length === 0) return;
+      if (typeof google === 'undefined' || !google.script || !google.script.run) return;
+      isFlushingQueue = true;
+      var item = syncQueue[0];
+      google.script.run
+        .withSuccessHandler(function(res) {
+          syncQueue.shift();
+          isFlushingQueue = false;
+          if (res && res.rev && state.user && item.userEmail && item.userEmail.toLowerCase() === state.user.email.toLowerCase()) {
+            state.lastSyncRev = res.rev;
+          }
+          if (syncQueue.length > 0) flushSyncQueue();
+        })
+        .withFailureHandler(function() {
+          isFlushingQueue = false;
+          item._retries = (item._retries || 0) + 1;
+          if (item._retries >= 5) {
+            syncQueue.shift();
+          }
+          setTimeout(flushSyncQueue, 3500);
+        })
+        .handleSyncEvent(item);
     }
+
+    function sendGas(payload) {
+      if (!payload) return;
+      if (typeof google !== 'undefined' && google.script && google.script.run) {
+        syncQueue.push(payload);
+        flushSyncQueue();
+      }
+    }
+
+    function pullRealtimeSync(forceFull, showToast) {
+      if (!state.user || !state.user.email) return;
+      if (typeof google === 'undefined' || !google.script || !google.script.run) return;
+      if (isPullingSync || isFlushingQueue || syncQueue.length > 0) return;
+
+      var reqEmail = state.user.email;
+      isPullingSync = true;
+      if (showToast) { state.syncingNow = true; render(); }
+
+      google.script.run
+        .withSuccessHandler(function(data) {
+          isPullingSync = false;
+          state.syncingNow = false;
+          if (!state.user || state.user.email.toLowerCase() !== reqEmail.toLowerCase()) return;
+          if (isFlushingQueue || syncQueue.length > 0) return;
+          if (!data) { if (showToast) render(); return; }
+
+          if (data.rev) state.lastSyncRev = data.rev;
+          if (data.changed) {
+            state.logs = data.logs || {};
+            state.hydration = data.hydration || {};
+            state.weights = data.weights || [];
+            if (data.targetCalories) state.target = data.targetCalories;
+            if (Array.isArray(data.favorites)) state.favorites = data.favorites;
+            if (data.profileExists === false) syncProfile();
+            persistAll();
+            safeRenderKeepFocus();
+          } else if (showToast) {
+            render();
+          }
+          if (showToast) notify('Data tersinkron dengan semua perangkat');
+        })
+        .withFailureHandler(function() {
+          isPullingSync = false;
+          state.syncingNow = false;
+          if (showToast) render();
+        })
+        .getUserSyncState(reqEmail, forceFull ? '' : state.lastSyncRev);
+    }
+
+    function startRealtimePolling() {
+      if (syncPollTimer) clearInterval(syncPollTimer);
+      syncPollTimer = setInterval(function() {
+        if (document.visibilityState === 'visible' && state.user && state.user.email) {
+          pullRealtimeSync(false, false);
+        }
+      }, 5000);
+    }
+
+    document.addEventListener('visibilitychange', function() {
+      if (document.visibilityState === 'visible' && state.user && state.user.email) {
+        flushSyncQueue();
+        pullRealtimeSync(false, false);
+      }
+    });
+    window.addEventListener('focus', function() {
+      if (state.user && state.user.email) {
+        flushSyncQueue();
+        pullRealtimeSync(false, false);
+      }
+    });
+    window.addEventListener('online', function() {
+      if (state.user && state.user.email) {
+        flushSyncQueue();
+        pullRealtimeSync(false, false);
+      }
+    });
 
     function rememberGoogleAccount(info) {
       if (!info || !info.email || info.email.indexOf('@takar.local') !== -1) return;
@@ -1042,22 +1316,23 @@ export function generateTakarIndexHtml(): string {
     function completeGoogleSignIn(info) {
       if (!info || !info.email) return;
       var normalized = {
-        email: info.email,
+        email: String(info.email).trim().toLowerCase(),
         name: info.name || info.email.split('@')[0],
         firstName: info.firstName || (info.name || info.email.split('@')[0]).split(/\\s+/)[0],
         photoURL: info.photoURL || '',
-        isAdmin: info.email.toLowerCase() === SUPER_ADMIN.toLowerCase()
+        isAdmin: String(info.email).trim().toLowerCase() === SUPER_ADMIN.toLowerCase()
       };
       state.user = normalized;
       state.authBusy = false;
       state.authError = '';
       state.detectingGas = false;
+      loadUserLocalState(normalized.email);
       try { sessionStorage.removeItem('takar_gs_signed_out'); } catch (e) {}
       saveJson('takar_gs_session_v2', normalized);
       rememberGoogleAccount(normalized);
-      syncProfile();
-      hydrateFromGasSheet(normalized.email);
       render();
+      pullRealtimeSync(true, false);
+      startRealtimePolling();
     }
 
     // Receive real 1-click Google Account selection from popup bridge
@@ -1070,7 +1345,8 @@ export function generateTakarIndexHtml(): string {
     if (state.user && state.user.email) {
       rememberGoogleAccount(state.user);
       saveJson('takar_gs_session_v2', state.user);
-      hydrateFromGasSheet(state.user.email);
+      pullRealtimeSync(true, false);
+      startRealtimePolling();
     } else if (typeof google !== 'undefined' && google.script && google.script.run) {
       var detectTimeout = setTimeout(function() {
         if (state.detectingGas) { state.detectingGas = false; render(); }
@@ -1152,7 +1428,12 @@ export function generateTakarIndexHtml(): string {
     }
 
     function logoutUser() {
+      if (syncPollTimer) { clearInterval(syncPollTimer); syncPollTimer = null; }
       state.user = null;
+      state.logs = {};
+      state.hydration = {};
+      state.weights = [];
+      state.lastSyncRev = '';
       state.adminOpen = false;
       state.authBusy = false;
       state.authError = '';
@@ -1248,6 +1529,7 @@ export function generateTakarIndexHtml(): string {
         var mObj = MEALS.find(function(x) { return x.id === updated.mealTime; });
         sendGas({
           action: 'update_meal', sheet: 'Log_Kalori', entryId: id,
+          userEmail: state.user ? state.user.email : '',
           mealTimeLabel: mObj ? mObj.label : updated.mealTime,
           portionText: updated.multiplier + 'x (' + updated.portion + ')',
           calories: Math.round(updated.calories), protein: updated.protein, carbs: updated.carbs, fat: updated.fat
@@ -1266,7 +1548,7 @@ export function generateTakarIndexHtml(): string {
       persistAll();
       if (updated) {
         var mObj = MEALS.find(function(x) { return x.id === meal; });
-        sendGas({ action: 'update_meal', sheet: 'Log_Kalori', entryId: id, mealTimeLabel: mObj ? mObj.label : meal });
+        sendGas({ action: 'update_meal', sheet: 'Log_Kalori', entryId: id, userEmail: state.user ? state.user.email : '', mealTimeLabel: mObj ? mObj.label : meal });
       }
       render();
     }
@@ -1293,6 +1575,9 @@ export function generateTakarIndexHtml(): string {
       if (idx !== -1) state.favorites.splice(idx, 1);
       else state.favorites.unshift(foodId);
       persistAll();
+      if (state.user && state.user.email) {
+        sendGas({ action: 'upsert_favorites', userEmail: state.user.email, favorites: state.favorites });
+      }
       render();
     }
     function openPicker(meal) {
@@ -2006,6 +2291,7 @@ export function generateTakarIndexHtml(): string {
         '      <div class="min-w-0"><h1 class="text-lg sm:text-xl font-bold tracking-tight text-slate-900 leading-tight">Takar</h1><p class="text-xs font-medium text-slate-600 truncate">Halo, <strong class="text-slate-900">' + esc(state.user.firstName || state.user.name) + '</strong>' + (state.user.email ? ' <span class="hidden sm:inline text-slate-500">&middot; ' + esc(state.user.email) + '</span>' : '') + '</p></div>' +
         '    </div>' +
         '    <div class="flex items-center gap-2 shrink-0">' +
+        '      <button type="button" onclick="pullRealtimeSync(true, true)" title="Sinkronkan Sekarang" aria-label="Sinkronkan Sekarang" class="min-w-[42px] min-h-[42px] rounded-2xl ios-glass text-sm font-bold text-slate-700 hover:text-slate-950 active:scale-95 transition flex items-center justify-center">' + (state.syncingNow ? '<span class="inline-block animate-spin">&#x21BB;</span>' : '&#x21BB;') + '</button>' +
                (isSuperAdmin() ? '<button type="button" onclick="openAdminModal()" class="min-h-[42px] px-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-md active:scale-95 transition">Admin &amp; Database</button>' : '') +
         '      <button type="button" onclick="logoutUser()" class="min-h-[42px] px-3.5 rounded-2xl ios-glass text-xs font-semibold text-slate-700 hover:text-slate-950 active:scale-95 transition">Keluar</button>' +
         '    </div>' +

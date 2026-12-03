@@ -434,7 +434,9 @@ export function AdminExportModal({
                     <span className="font-mono-num text-amber-300">Kode Index.html</span>.
                   </li>
                   <li>
-                    Klik <strong className="text-white">Terapkan &gt; Deployment baru &gt; Aplikasi web</strong> (Akses: Siapa saja), lalu tempel URL hasilnya ke kolom Auto-Sync di atas.
+                    Klik <strong className="text-white">Terapkan &gt; Deployment baru &gt; Aplikasi web</strong>, atur{' '}
+                    <strong className="text-sky-300">Jalankan sebagai: Saya</strong> dan{' '}
+                    <strong className="text-emerald-300">Yang memiliki akses: Siapa saja</strong> agar semua perangkat &amp; pengguna (bukan hanya admin) dapat langsung sinkron real-time.
                   </li>
                 </ol>
               </div>
